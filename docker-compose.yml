@@ -1,0 +1,112 @@
+# Apache Guacamole 1.6.0 + guacd + PostgreSQL.
+# Web UI hanya terikat ke loopback secara default: akses lewat
+# Cloudflare Tunnel, Tailscale, atau reverse proxy Caddy (profile "caddy").
+# Port guacd (4822) dan PostgreSQL (5432) tidak pernah dipublish.
+
+services:
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+    volumes:
+      - guac_drive:/drive
+      - guac_record:/record
+    networks:
+      - guacnet
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-guacamole_db}
+      POSTGRES_USER: ${POSTGRES_USER:-guacamole_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diisi di file .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Skema Guacamole dibuat setup.sh ke folder ini sebelum start pertama.
+      # PostgreSQL hanya menjalankan file di sini saat volume masih kosong.
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-guacamole_user} -d $${POSTGRES_DB:-guacamole_db}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - guacnet
+
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      guacd:
+        condition: service_started
+    environment:
+      GUACD_HOSTNAME: guacd
+      POSTGRESQL_HOSTNAME: postgres
+      POSTGRESQL_DATABASE: ${POSTGRES_DB:-guacamole_db}
+      POSTGRESQL_USERNAME: ${POSTGRES_USER:-guacamole_user}
+      POSTGRESQL_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD wajib diisi di file .env}
+      # Aktifkan TOTP setelah login pertama dan password admin diganti:
+      # set TOTP_ENABLED=true di .env lalu jalankan ulang compose.
+      TOTP_ENABLED: ${TOTP_ENABLED:-false}
+      # Benar saat di belakang reverse proxy / tunnel agar IP asli terbaca.
+      REMOTE_IP_VALVE_ENABLED: "true"
+      RECORDING_SEARCH_PATH: /record
+    ports:
+      # Default loopback saja. Untuk Tailscale, set GUACAMOLE_BIND ke IP
+      # Tailscale VM ini (100.x.x.x) di .env. Jangan set 0.0.0.0 kecuali
+      # paham risikonya dan NSG/security list menutup port ini dari publik.
+      - "${GUACAMOLE_BIND:-127.0.0.1}:${GUACAMOLE_PORT:-8080}:8080"
+    volumes:
+      - guac_drive:/drive
+      - guac_record:/record
+    networks:
+      - guacnet
+
+  # Jalur A (opsional): HTTPS publik dengan domain sendiri.
+  # Jalankan dengan: docker compose --profile caddy up -d
+  # Butuh DNS domain mengarah ke IP publik VM dan ingress 80/443 dibuka.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    profiles: ["caddy"]
+    environment:
+      GUACAMOLE_DOMAIN: ${GUACAMOLE_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - guacamole
+    networks:
+      - guacnet
+
+  # Jalur B (direkomendasikan): Cloudflare Tunnel, tanpa port publik.
+  # Jalankan dengan: docker compose --profile tunnel up -d
+  # Di dashboard Cloudflare Zero Trust, arahkan public hostname tunnel
+  # ke http://guacamole:8080 (nama service di jaringan compose ini).
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - guacamole
+    networks:
+      - guacnet
+
+volumes:
+  postgres_data:
+  guac_drive:
+  guac_record:
+  caddy_data:
+  caddy_config:
+
+networks:
+  guacnet:
+    driver: bridge

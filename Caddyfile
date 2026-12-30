@@ -1,0 +1,28 @@
+# Contoh reverse proxy HTTPS untuk Apache Guacamole.
+# Ganti GUACAMOLE_DOMAIN di file .env dengan domain sendiri yang DNS-nya
+# sudah mengarah ke IP publik VM ini. Caddy mengurus sertifikat
+# Let's Encrypt secara otomatis (butuh ingress TCP 80 dan 443 terbuka).
+
+{$GUACAMOLE_DOMAIN} {
+	encode gzip
+
+	reverse_proxy guacamole:8080 {
+		# WebSocket dipakai Guacamole untuk sesi remote desktop;
+		# Caddy meneruskannya secara otomatis.
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

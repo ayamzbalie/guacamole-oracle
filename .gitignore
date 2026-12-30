@@ -1,0 +1,12 @@
+# Secret dan data lokal tidak pernah masuk repo.
+.env
+*.env
+!.env.example
+
+# Skema initdb dibuat lokal oleh setup.sh dari image Guacamole.
+initdb/*.sql
+
+# Hasil backup database.
+backups/
+*.sql.gz
+*.dump
