@@ -6,11 +6,110 @@ mengendalikan Windows Server yang berjalan di Oracle Cloud Infrastructure
 klik koneksi, desktop Windows muncul di tab browser.
 
 Prinsip keamanannya satu: **port RDP 3389 tidak pernah dibuka ke internet
-publik.** Guacamole berjalan di VM Linux kecil terpisah di VCN yang sama,
-dan hanya VM Guacamole itu yang boleh menghubungi Windows Server lewat
-jaringan privat Oracle.
+publik.** Ada dua jalur deploy:
 
-## Arsitektur
+1. **VM Linux terpisah** di VCN yang sama (panduan utama di bawah), atau
+2. **Tanpa instance baru**: Guacamole berjalan di WSL2 + Docker di dalam
+   Windows Server itu sendiri, lalu RDP ke host-nya
+   (lihat [Jalur tanpa instance baru](#jalur-tanpa-instance-baru-windows-yang-sama)).
+
+Di kedua jalur, hanya Guacamole yang menghubungi Windows lewat RDP;
+browser tidak pernah berbicara RDP langsung.
+
+## Jalur tanpa instance baru (Windows yang sama)
+
+Untuk yang tidak mau membuat VM Linux tambahan: gateway Guacamole
+dipasang di **WSL2 Ubuntu + Docker di dalam Windows Server itu
+sendiri**, lalu guacd RDP ke host Windows (`windows-host`, alias
+`host.docker.internal`, diarahkan ke IP gateway WSL oleh
+`docker-compose.windows.yml`). Tidak ada instance baru dan tidak ada
+biaya tambahan; bebannya hanya WSL2 + 3 container kecil di Windows
+yang sudah berjalan.
+
+```text
+Browser (di mana saja)
+   |  HTTPS
+   v
+Cloudflare Tunnel (opsional, tanpa port publik)
+   |
+   v
+Windows Server yang sama
+   WSL2 Ubuntu -> Docker: guacamole -> guacd -> PostgreSQL
+                              |  RDP 3389 ke host Windows (windows-host)
+                              v
+                        Desktop Windows ini
+```
+
+### Cara menjalankan (3 langkah)
+
+1. Di Windows Server, buka **PowerShell sebagai Administrator**,
+   unduh installer-nya:
+
+   ```powershell
+   Invoke-WebRequest https://raw.githubusercontent.com/ayamzbalie/guacamole-oracle/main/install-windows.ps1 -OutFile install-windows.ps1
+   ```
+
+2. Jalankan. Tanpa token, Guacamole hanya bisa dibuka dari Windows
+   ini sendiri; dengan token Cloudflare Tunnel, bisa dari browser
+   mana saja tanpa membuka port publik:
+
+   ```powershell
+   # lokal saja:
+   powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
+
+   # dari mana saja lewat Cloudflare Tunnel
+   # (public hostname tunnel diarahkan ke http://guacamole:8080):
+   powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 -TunnelToken <token>
+   ```
+
+   Installer ini idempotent dan melakukan: mengaktifkan fitur WSL2
+   (berhenti dengan pesan jelas bila perlu restart — restart lalu
+   jalankan lagi perintah yang sama), menginstall distro Ubuntu,
+   mengaktifkan Remote Desktop + NLA, membuat rule firewall RDP
+   **hanya dari IP WSL (/32)**, menginstall Docker di dalam WSL,
+   clone/update repo ini, membuat `.env` password acak, menjalankan
+   container, dan mendaftarkan Scheduled Task `GuacamoleWSL` agar
+   Guacamole ikut menyala tiap Windows boot.
+
+3. Buka `http://localhost:8080/guacamole/` di Windows ini (atau
+   hostname tunnel + `/guacamole/`), login `guacadmin` / `guacadmin`,
+   **segera ganti password**, lalu buat koneksi RDP dengan
+   **hostname `windows-host`**, port `3389`, security mode **NLA**,
+   username user Windows ini. Aktifkan TOTP seperti Langkah 7 di
+   jalur VM terpisah.
+
+### Catatan jalur Windows
+
+- IP host Windows dilihat dari WSL bisa berubah setelah restart.
+  `scripts/start-windows.sh` (dipanggil installer dan Scheduled
+  Task) mendeteksinya ulang dan memperbarui `WINDOWS_HOST_IP` di
+  `.env` setiap kali jalan, jadi hostname `windows-host` tetap benar.
+- IP distro WSL juga bisa berubah; rule firewall `Guacamole-WSL-RDP-*`
+  dibuat untuk IP WSL saat installer jalan. Bila setelah restart
+  koneksi RDP dari Guacamole timeout, jalankan ulang
+  `install-windows.ps1` untuk memperbarui rule-nya.
+- Web Guacamole hanya terikat ke `127.0.0.1:8080`. Dari perangkat
+  lain gunakan Cloudflare Tunnel (disarankan, tambahkan Cloudflare
+  Access) atau Tailscale di Windows ini. **Jangan** publish port
+  8080 ke publik tanpa HTTPS + TOTP.
+- **Peringatan RDP publik:** setelah Guacamole + tunnel terbukti
+  jalan, hapus aturan ingress 3389 dari `0.0.0.0/0` di security
+  list/NSG Oracle. Selama aturan itu ada, Windows tetap bisa
+  di-brute-force langsung dari internet dan manfaat Guacamole
+  hilang. Aplikasi RDP langsung dari laptop juga tidak lagi
+  diperlukan setelah jalur browser ini jalan.
+- Syarat: Windows Server 2022 atau lebih baru, dan shape VM Oracle
+  yang mengekspos virtualisasi bersarang (nested virtualization)
+  untuk WSL2. Bila distro WSL gagal start karena virtualisasi,
+  jalur ini tidak bisa dipakai di shape itu; gunakan jalur VM Linux
+  terpisah di bawah.
+- Docker di sini adalah Docker Engine di dalam WSL2 (gratis), bukan
+  Docker Desktop. Data Guacamole ada di volume Docker di distro WSL;
+  backup dengan `./scripts/backup.sh` dari dalam WSL dan salin
+  hasilnya keluar Windows ini.
+
+
+## Arsitektur (jalur VM Linux terpisah)
 
 ```text
 Browser (di mana saja)

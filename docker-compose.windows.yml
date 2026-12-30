@@ -1,0 +1,25 @@
+# Override untuk jalur TANPA instance baru: Guacamole berjalan di
+# WSL2 Ubuntu di Windows Server yang sama, lalu RDP ke host Windows-nya.
+#
+# Dipakai bersama file utama:
+#   docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d
+# (setup.sh --windows dan scripts/start-windows.sh sudah melakukannya.)
+#
+# WINDOWS_HOST_IP di .env adalah IP host Windows dilihat dari WSL2
+# (gateway default WSL). IP ini bisa berubah setelah restart, jadi
+# scripts/start-windows.sh memperbaruinya setiap kali dijalankan.
+# Di UI Guacamole, hostname koneksi RDP diisi: windows-host
+
+services:
+  guacd:
+    extra_hosts:
+      # Nama tetap untuk host Windows, apa pun IP gateway WSL saat ini.
+      - "windows-host:${WINDOWS_HOST_IP:?WINDOWS_HOST_IP wajib diisi di .env (lihat scripts/start-windows.sh)}"
+      # Alias yang dikenal banyak tool; menunjuk host yang sama.
+      - "host.docker.internal:${WINDOWS_HOST_IP:?WINDOWS_HOST_IP wajib diisi di .env}"
+
+  # Web Guacamole tetap hanya terikat ke 127.0.0.1:8080 (dari file
+  # utama + .env). Di Windows, buka http://localhost:8080/guacamole/
+  # (WSL2 meneruskan localhost ke distro). Dari perangkat lain,
+  # pakai Cloudflare Tunnel (profile "tunnel" di file utama) —
+  # jangan publish 8080/3389 ke publik.

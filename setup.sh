@@ -5,22 +5,33 @@
 #   ./setup.sh            # hanya guacd + postgres + guacamole (loopback)
 #   ./setup.sh --tunnel   # tambah Cloudflare Tunnel (direkomendasikan)
 #   ./setup.sh --caddy    # tambah Caddy HTTPS dengan domain sendiri
+#   ./setup.sh --windows  # jalur WSL2 di Windows yang sama (tanpa VM baru);
+#                         # bisa digabung: ./setup.sh --windows --tunnel
 #
 # Script ini TIDAK menimpa .env yang sudah ada dan TIDAK menghapus volume.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 PROFILE_ARGS=()
-case "${1:-}" in
-  "") ;;
-  --tunnel) PROFILE_ARGS=(--profile tunnel) ;;
-  --caddy)  PROFILE_ARGS=(--profile caddy) ;;
-  *)
-    echo "Argumen tidak dikenal: $1" >&2
-    echo "Pakai: ./setup.sh [--tunnel|--caddy]" >&2
-    exit 1
-    ;;
-esac
+COMPOSE_FILES=(-f docker-compose.yml)
+WINDOWS_MODE=0
+TUNNEL_MODE=0
+for arg in "$@"; do
+  case "$arg" in
+    --tunnel) PROFILE_ARGS+=(--profile tunnel); TUNNEL_MODE=1 ;;
+    --caddy)  PROFILE_ARGS+=(--profile caddy) ;;
+    --windows)
+      WINDOWS_MODE=1
+      COMPOSE_FILES+=(-f docker-compose.windows.yml)
+      ;;
+    *)
+      echo "Argumen tidak dikenal: $arg" >&2
+      echo "Pakai: ./setup.sh [--windows] [--tunnel|--caddy]" >&2
+      exit 1
+      ;;
+  esac
+done
+COMPOSE=(docker compose "${COMPOSE_FILES[@]}" "${PROFILE_ARGS[@]}")
 
 # --- 1. Cek Docker -----------------------------------------------------------
 if ! command -v docker >/dev/null 2>&1; then
@@ -67,7 +78,7 @@ if grep -q '^POSTGRES_PASSWORD=ganti-dengan' .env; then
 fi
 
 # Untuk profile tunnel, token wajib terisi.
-if [ "${1:-}" = "--tunnel" ] && ! grep -q '^CLOUDFLARE_TUNNEL_TOKEN=.\+' .env; then
+if [ "$TUNNEL_MODE" = "1" ] && ! grep -q '^CLOUDFLARE_TUNNEL_TOKEN=.\+' .env; then
   echo "CLOUDFLARE_TUNNEL_TOKEN di .env masih kosong." >&2
   echo "Buat tunnel di Cloudflare Zero Trust, salin tokennya ke .env, ulangi." >&2
   exit 1
@@ -87,16 +98,27 @@ else
   echo "initdb/001-initdb.sql sudah ada, tidak dibuat ulang."
 fi
 
+# Jalur Windows: IP host dari WSL wajib ada untuk override compose.
+if [ "$WINDOWS_MODE" = "1" ] && ! grep -q '^WINDOWS_HOST_IP=.\+' .env; then
+  host_ip="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
+  if [ -z "${host_ip:-}" ]; then
+    echo "Tidak bisa mendeteksi IP host Windows. Isi WINDOWS_HOST_IP di .env manual." >&2
+    exit 1
+  fi
+  echo "WINDOWS_HOST_IP=${host_ip}" >> .env
+  echo "WINDOWS_HOST_IP=${host_ip} ditulis ke .env"
+fi
+
 # --- 4. Validasi lalu jalankan ----------------------------------------------
 echo "Memvalidasi docker-compose.yml..."
-docker compose "${PROFILE_ARGS[@]}" config -q
+"${COMPOSE[@]}" config -q
 
 echo "Menarik image dan menjalankan container..."
-docker compose "${PROFILE_ARGS[@]}" pull
-docker compose "${PROFILE_ARGS[@]}" up -d
+"${COMPOSE[@]}" pull
+"${COMPOSE[@]}" up -d
 
 echo
-docker compose "${PROFILE_ARGS[@]}" ps
+"${COMPOSE[@]}" ps
 cat <<'NEXT'
 
 Selesai. Langkah berikutnya:
@@ -108,7 +130,8 @@ Selesai. Langkah berikutnya:
 2. Login pertama: guacadmin / guacadmin — SEGERA ganti password-nya
    (Settings > Preferences), lalu buat user admin kedua sebagai cadangan.
 3. Buat koneksi RDP: Settings > Connections > New Connection,
-   protocol RDP, hostname = IP privat Windows Server, port 3389.
+   protocol RDP, port 3389, hostname = IP privat Windows Server
+   (jalur --windows: hostname = windows-host).
 4. Aktifkan TOTP: set TOTP_ENABLED=true di .env, lalu
    docker compose up -d dan enroll dari aplikasi authenticator.
 NEXT
